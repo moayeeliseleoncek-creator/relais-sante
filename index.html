@@ -27,6 +27,28 @@
   margin-top: 8px;
   white-space: pre-wrap;
 }
+
+
+  .home-voice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+#homeVoiceReply {
+  line-height: 1.45;
+}
+
+#homeMic.is-listening {
+  background: #d93025;
+  color: #fff;
+  transform: scale(1.08);
+}
+
+@media (max-width: 760px) {
+  .home-voice-text {
+    min-width: 0;
+  }
+}
 </style>
 </head>
 <body>
@@ -211,5 +233,177 @@ if(!r){try{r=parseAI(await askAI(history.slice(-10),systemPrompt()))}catch(err){
 w.className='bubble bot';w.textContent=r.answer;lastSpeech=r.answer;history.push({role:'assistant',content:r.answer});document.getElementById('chat').scrollTop=1e6;speak(r.answer);runAction(r);busy=false;document.getElementById('sendBtn').disabled=false}
 let recognition=null;function toggleListening(){const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){toast('La dictée vocale n’est pas disponible dans ce navigateur.');return}if(recognition){recognition.stop();return}recognition=new SR();recognition.lang='fr-FR';recognition.interimResults=false;const b=document.getElementById('listenBtn');b.textContent='🔴 Je vous écoute…';recognition.onresult=e=>{document.getElementById('chatMessage').value=e.results[0][0].transcript;document.querySelector('.chatinput').requestSubmit()};recognition.onerror=()=>toast('Microphone indisponible. Vérifiez son autorisation.');recognition.onend=()=>{b.textContent='🎙 Parler';recognition=null};recognition.start()}
 function speak(t){if(!window.speechSynthesis)return;window.speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='fr-FR';window.speechSynthesis.speak(u)}function speakLast(){if(lastSpeech)speak(lastSpeech);else toast('Aucune réponse à relire.')}function stopSpeaking(){window.speechSynthesis?.cancel()}
+/* ====== MICRO VOCAL DE LA PAGE D'ACCUEIL ====== */
+let homeRecognition = null;
+let homeTranscript = "";
+let homeStopRequested = false;
+let homeVoiceBusy = false;
+
+const homeMic = document.getElementById("homeMic");
+const homeVoiceStatus = document.getElementById("homeVoiceStatus");
+const homeVoiceReply = document.getElementById("homeVoiceReply");
+
+function setHomeVoiceStatus(message) {
+  if (homeVoiceStatus) homeVoiceStatus.textContent = message;
+}
+
+function startHomeVoice() {
+  if (homeVoiceBusy || homeRecognition) return;
+
+  const SpeechRecognition =
+    window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (!SpeechRecognition) {
+    setHomeVoiceStatus(
+      "La reconnaissance vocale n'est pas prise en charge par ce navigateur."
+    );
+    return;
+  }
+
+  homeTranscript = "";
+  homeStopRequested = false;
+
+  const recognition = new SpeechRecognition();
+  homeRecognition = recognition;
+
+  recognition.lang = "fr-FR";
+  recognition.continuous = true;
+  recognition.interimResults = true;
+
+  recognition.onstart = () => {
+    homeMic?.classList.add("is-listening");
+    setHomeVoiceStatus("Je vous écoute… Relâchez le micro pour envoyer.");
+  };
+
+  recognition.onresult = (event) => {
+    let interim = "";
+
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const result = event.results[i];
+      const text = result[0].transcript;
+
+      if (result.isFinal) {
+        homeTranscript += text + " ";
+      } else {
+        interim += text;
+      }
+    }
+
+    const displayed = (homeTranscript + interim).trim();
+
+    setHomeVoiceStatus(
+      displayed ? "Écoute : " + displayed : "Je vous écoute…"
+    );
+  };
+
+  recognition.onerror = (event) => {
+    if (event.error !== "aborted") {
+      setHomeVoiceStatus(
+        "Erreur de reconnaissance vocale : " + event.error
+      );
+    }
+  };
+
+  recognition.onend = async () => {
+    homeMic?.classList.remove("is-listening");
+
+    if (homeRecognition === recognition) {
+      homeRecognition = null;
+    }
+
+    const message = homeTranscript.trim();
+
+    if (homeStopRequested && message) {
+      await sendHomeVoice(message);
+    } else if (homeStopRequested) {
+      setHomeVoiceStatus(
+        "Aucune parole détectée. Maintenez le micro et réessayez."
+      );
+    }
+  };
+
+  try {
+    recognition.start();
+  } catch (error) {
+    homeRecognition = null;
+    homeMic?.classList.remove("is-listening");
+    setHomeVoiceStatus("Impossible de démarrer le micro.");
+  }
+}
+
+function stopHomeVoice() {
+  if (!homeRecognition) return;
+
+  homeStopRequested = true;
+  setHomeVoiceStatus("Envoi de votre demande…");
+
+  try {
+    homeRecognition.stop();
+  } catch (error) {
+    homeMic?.classList.remove("is-listening");
+  }
+}
+
+async function sendHomeVoice(message) {
+  if (homeVoiceBusy) return;
+
+  homeVoiceBusy = true;
+
+  if (homeVoiceReply) {
+    homeVoiceReply.textContent = "";
+  }
+
+  setHomeVoiceStatus("Relais prépare sa réponse…");
+
+  try {
+    let response = localAlertIntent(message);
+
+    if (!response) {
+      try {
+        const raw = await askAI(
+          [{ role: "user", content: message }],
+          systemPrompt()
+        );
+
+        response = parseAI(raw);
+      } catch (error) {
+        response = fallbackIntent(message);
+      }
+    }
+
+    const answer =
+      response?.answer ||
+      "Je n'ai pas pu préparer une réponse.";
+
+    if (homeVoiceReply) {
+      homeVoiceReply.textContent = answer;
+    }
+
+    setHomeVoiceStatus("Réponse de Relais :");
+
+    speak(answer);
+    runAction(response);
+  } catch (error) {
+    setHomeVoiceStatus(
+      "Une erreur est survenue lors du traitement de votre demande."
+    );
+  } finally {
+    homeVoiceBusy = false;
+  }
+}
+
+if (homeMic) {
+  homeMic.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    startHomeVoice();
+  });
+
+  homeMic.addEventListener("pointerup", (event) => {
+    event.preventDefault();
+    stopHomeVoice();
+  });
+
+  homeMic.addEventListener("pointercancel", stopHomeVoice);
+}
 document.getElementById('quickSearch').addEventListener('keydown',e=>{if(e.key==='Enter')searchCenters()});document.getElementById('centerSearch').addEventListener('keydown',e=>{if(e.key==='Enter')searchCenters()});renderCenters();
 </script></body></html>
